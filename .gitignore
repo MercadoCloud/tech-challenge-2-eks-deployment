@@ -10,3 +10,13 @@ jenkins-storage.json
 .venv/
 __pycache__/
 *.pyc
+
+# Terraform generated files
+terraform/tfplan
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/.terraform/
+
+# Local IAM policy documents
+tc2-github-*.json
+jenkins-*.json
