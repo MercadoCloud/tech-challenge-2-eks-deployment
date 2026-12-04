@@ -1,4 +1,5 @@
-name: GitOps Build and Push
+
+name: GitOps Build and Deploy
 
 on:
   push:
@@ -7,50 +8,63 @@ on:
     paths:
       - "app/**"
       - "docker/**"
+      - "helm/tech-challenge-2/**"
       - ".github/workflows/gitops-build.yml"
+
+  workflow_dispatch:
 
 permissions:
   contents: write
   id-token: write
 
+concurrency:
+  group: tech-challenge-2-gitops
+  cancel-in-progress: false
+
 env:
   AWS_REGION: us-east-2
+  AWS_ACCOUNT_ID: "457106204213"
   ECR_REPOSITORY: tech-challenge-2-app
+  HELM_VALUES_FILE: helm/tech-challenge-2/values.yaml
 
 jobs:
   build-and-push:
+    name: Build, Push and Update Helm
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout GitOps branch
         uses: actions/checkout@v4
         with:
           ref: gitops
-      - name: Diagnose GitHub OIDC claims
-        run: |
-          TOKEN=$(curl -sS \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
-            | jq -r '.value')
-          python3 -c 'import os,json,base64; t=os.environ["TOKEN"]; p=t.split(".")[1]; p += "=" * (-len(p) % 4); d=json.loads(base64.urlsafe_b64decode(p)); print(json.dumps({k:d.get(k) for k in ["iss","aud","sub"]}, indent=2))'
-        env:
-          TOKEN: ${{ env.OIDC_TOKEN }}
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::457106204213:role/tc2-github-actions-role
           aws-region: us-east-2
 
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
       - name: Login to Amazon ECR
-        id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image to ECR
         env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REGISTRY: 457106204213.dkr.ecr.us-east-2.amazonaws.com
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -f docker/Dockerfile -t $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
-          docker push $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --push \
+            -f docker/Dockerfile \
+            -t $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            .
 
       - name: Update Helm image tag
         env:
@@ -58,24 +72,36 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import os
           import re
+
           path = Path("helm/tech-challenge-2/values.yaml")
           content = path.read_text()
-          content, count = re.subn(
-              r'(?m)^(\s*tag:\s*).*$', 
-              lambda match: match.group(1) + '"' + __import__("os").environ["IMAGE_TAG"] + '"',
+
+          updated, count = re.subn(
+              r'(?m)^(\s*tag:\s*).*$',
+              lambda match: match.group(1) + '"' + os.environ["IMAGE_TAG"] + '"',
               content,
               count=1
           )
+
           if count != 1:
-              raise SystemExit("Could not find the Helm image tag in values.yaml")
-          path.write_text(content)
+              raise SystemExit("ERROR: Could not find the image tag in values.yaml")
+
+          path.write_text(updated)
+          print("Updated Helm image tag to:", os.environ["IMAGE_TAG"])
           PY
 
-      - name: Commit updated Helm image tag
+      - name: Commit and push Helm update
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add helm/tech-challenge-2/values.yaml
-          git commit -m "GitOps: update application image to $GITHUB_SHA" || echo "No changes to commit"
-          git push origin gitops
+
+          git add "$HELM_VALUES_FILE"
+
+          if git diff --cached --quiet; then
+            echo "No Helm changes to commit."
+          else
+            git commit -m "GitOps: deploy image ${GITHUB_SHA}"
+            git push origin HEAD:gitops
+          fi
