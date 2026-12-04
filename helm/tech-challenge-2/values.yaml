@@ -3,7 +3,7 @@ replicaCount: 1
 image:
   repository: 457106204213.dkr.ecr.us-east-2.amazonaws.com/tech-challenge-2-app
   pullPolicy: IfNotPresent
-  tag: "v1"
+  tag: "09b4f711f8db418cd470964966f5c3e2f0bc5721"
 
 imagePullSecrets: []
 nameOverride: ""
